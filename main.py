@@ -26,7 +26,7 @@ TEAMS = [
     {
         "name": "チームA",
         "players": [
-            {"tag": "#AAAAAAA", "label": "プレイヤー1"},
+            {"tag": "#C8299PVQ", "label": "Arotan"},
             {"tag": "#BBBBBBB", "label": "プレイヤー2"},
             {"tag": "#CCCCCCC", "label": "プレイヤー3"},
         ]
