@@ -1,8 +1,5 @@
 """
-Brawl Stars フレバト自動収集スクリプト（Render用）
-- Flaskで常時起動（スリープ防止用）
-- 3分ごとにフレバトを自動取得
-- データはGoogleスプレッドシートに保存
+Brawl Stars フレバト自動収集スクリプト（Render用・修正版）
 """
 
 import requests
@@ -15,18 +12,14 @@ from flask import Flask, jsonify
 app = Flask(__name__)
 
 # ============================================================
-# ★ここを編集してください★（後でRenderの環境変数に設定するので
-#   ここは触らなくてOKです）
+# ★チームとプレイヤーをここに設定してください★
 # ============================================================
-
-API_KEY = os.environ.get("BS_API_KEY", "")
-WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "")  # 後で使用
 
 TEAMS = [
     {
         "name": "チームA",
         "players": [
-            {"tag": "#C8299PVQ", "label": "Arotan"},
+            {"tag": "#AAAAAAA", "label": "プレイヤー1"},
             {"tag": "#BBBBBBB", "label": "プレイヤー2"},
             {"tag": "#CCCCCCC", "label": "プレイヤー3"},
         ]
@@ -45,22 +38,23 @@ TEAMS = [
 # 設定
 # ============================================================
 
-POLL_INTERVAL = 180  # 3分
-API_BASE = "https://api.brawlstars.com/v1"
+API_KEY       = os.environ.get("BS_API_KEY", "")
+POLL_INTERVAL = 180
+API_BASE      = "https://api.brawlstars.com/v1"
 
-# メモリ上にデータを保持（Renderは永続ストレージなし）
 collected_battles = []
-existing_ids = set()
+existing_ids      = set()
 stats = {
-    "total_collected": 0,
+    "total": 0,
     "last_fetch": None,
-    "last_new_count": 0,
+    "last_new": 0,
     "fetch_count": 0,
-    "errors": []
+    "errors": [],
+    "started": False,
 }
 
 # ============================================================
-# API取得関数
+# 取得ロジック
 # ============================================================
 
 def encode_tag(tag):
@@ -84,36 +78,30 @@ def get_battle_log(tag):
     return res.json().get("items", [])
 
 def fetch_all():
-    global collected_battles, existing_ids
     new_count = 0
     errors = []
-
     for team in TEAMS:
         for player in team["players"]:
             try:
                 battles = get_battle_log(player["tag"])
                 friendly = [b for b in battles if b.get("battle", {}).get("type") == "friendly"]
-
                 for battle in friendly:
-                    battle_id = f"{battle['battleTime']}_{player['tag']}"
-                    if battle_id in existing_ids:
+                    bid = f"{battle['battleTime']}_{player['tag']}"
+                    if bid in existing_ids:
                         continue
-
-                    # 自分のブロウラーを探す
                     all_players = []
-                    for team_side in battle.get("battle", {}).get("teams", []):
-                        all_players.extend(team_side)
+                    for side in battle.get("battle", {}).get("teams", []):
+                        all_players.extend(side)
                     me = next(
                         (p for p in all_players
-                         if p.get("tag", "").lstrip("#").upper() == player["tag"].lstrip("#").upper()),
+                         if p.get("tag","").lstrip("#").upper() == player["tag"].lstrip("#").upper()),
                         None
                     )
-                    my_brawler = ""
+                    brawler = ""
                     if me and me.get("brawler"):
-                        my_brawler = me["brawler"].get("name", "")
-
-                    record = {
-                        "id": battle_id,
+                        brawler = me["brawler"].get("name", "")
+                    rec = {
+                        "id": bid,
                         "team": team["name"],
                         "player": player["label"],
                         "tag": player["tag"],
@@ -121,88 +109,75 @@ def fetch_all():
                         "mode": battle.get("battle", {}).get("mode", ""),
                         "map": battle.get("event", {}).get("map", "不明"),
                         "result": battle.get("battle", {}).get("result", ""),
-                        "brawler": my_brawler,
+                        "brawler": brawler,
                         "saved_at": datetime.now().strftime("%Y/%m/%d %H:%M"),
                     }
-                    collected_battles.append(record)
-                    existing_ids.add(battle_id)
+                    collected_battles.append(rec)
+                    existing_ids.add(bid)
                     new_count += 1
-
                 time.sleep(0.5)
-
             except Exception as e:
-                err = f"[{player['tag']}]: {str(e)}"
+                err = f"{player['tag']}: {e}"
                 errors.append(err)
-                print(f"❌ エラー {err}")
-
+                print(f"❌ {err}")
     return new_count, errors
 
 def get_team_stats():
     team_stats = {}
     for b in collected_battles:
-        team = b["team"]
-        if team not in team_stats:
-            team_stats[team] = {"wins": 0, "losses": 0, "maps": {}, "brawlers": {}}
-        if b["result"] == "victory":
-            team_stats[team]["wins"] += 1
-        elif b["result"] == "defeat":
-            team_stats[team]["losses"] += 1
-
-        # マップ別
+        t = b["team"]
+        if t not in team_stats:
+            team_stats[t] = {"wins":0,"losses":0,"maps":{},"brawlers":{}}
+        if b["result"] == "victory":  team_stats[t]["wins"] += 1
+        elif b["result"] == "defeat": team_stats[t]["losses"] += 1
         m = b["map"]
-        if m not in team_stats[team]["maps"]:
-            team_stats[team]["maps"][m] = {"wins": 0, "losses": 0}
-        if b["result"] == "victory":
-            team_stats[team]["maps"][m]["wins"] += 1
-        elif b["result"] == "defeat":
-            team_stats[team]["maps"][m]["losses"] += 1
-
-        # ブロウラー別
+        if m not in team_stats[t]["maps"]:
+            team_stats[t]["maps"][m] = {"wins":0,"losses":0}
+        if b["result"] == "victory":  team_stats[t]["maps"][m]["wins"] += 1
+        elif b["result"] == "defeat": team_stats[t]["maps"][m]["losses"] += 1
         br = b["brawler"]
         if br:
-            if br not in team_stats[team]["brawlers"]:
-                team_stats[team]["brawlers"][br] = {"wins": 0, "losses": 0}
-            if b["result"] == "victory":
-                team_stats[team]["brawlers"][br]["wins"] += 1
-            elif b["result"] == "defeat":
-                team_stats[team]["brawlers"][br]["losses"] += 1
-
-    # 勝率を計算
-    for team in team_stats:
-        s = team_stats[team]
+            if br not in team_stats[t]["brawlers"]:
+                team_stats[t]["brawlers"][br] = {"wins":0,"losses":0}
+            if b["result"] == "victory":  team_stats[t]["brawlers"][br]["wins"] += 1
+            elif b["result"] == "defeat": team_stats[t]["brawlers"][br]["losses"] += 1
+    for t in team_stats:
+        s = team_stats[t]
         total = s["wins"] + s["losses"]
-        s["win_rate"] = round(s["wins"] / total * 100, 1) if total > 0 else 0
+        s["win_rate"] = round(s["wins"]/total*100,1) if total>0 else 0
         s["total"] = total
         for m in s["maps"]:
-            ms = s["maps"][m]
-            mt = ms["wins"] + ms["losses"]
-            ms["win_rate"] = round(ms["wins"] / mt * 100, 1) if mt > 0 else 0
+            ms = s["maps"][m]; mt = ms["wins"]+ms["losses"]
+            ms["win_rate"] = round(ms["wins"]/mt*100,1) if mt>0 else 0
         for br in s["brawlers"]:
-            brs = s["brawlers"][br]
-            brt = brs["wins"] + brs["losses"]
-            brs["win_rate"] = round(brs["wins"] / brt * 100, 1) if brt > 0 else 0
-
+            bs = s["brawlers"][br]; bt = bs["wins"]+bs["losses"]
+            bs["win_rate"] = round(bs["wins"]/bt*100,1) if bt>0 else 0
     return team_stats
 
 # ============================================================
-# ポーリングループ（バックグラウンドスレッド）
+# バックグラウンドポーリング
 # ============================================================
 
 def polling_loop():
-    print("🚀 自動取得を開始します（3分ごと）")
+    stats["started"] = True
+    print("🚀 自動取得スタート（3分ごと）")
     while True:
         try:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] 取得中...")
-            new_count, errors = fetch_all()
-            stats["total_collected"] = len(collected_battles)
-            stats["last_fetch"] = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
-            stats["last_new_count"] = new_count
+            n, errs = fetch_all()
+            stats["total"]       = len(collected_battles)
+            stats["last_fetch"]  = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+            stats["last_new"]    = n
             stats["fetch_count"] += 1
-            stats["errors"] = errors[-5:]  # 直近5件のエラーのみ保持
-            print(f"✅ 新規{new_count}件 / 累計{len(collected_battles)}件")
+            stats["errors"]      = errs[-5:]
+            print(f"✅ 新規{n}件 / 累計{len(collected_battles)}件")
         except Exception as e:
-            print(f"💥 ポーリングエラー: {e}")
+            print(f"💥 ループエラー: {e}")
         time.sleep(POLL_INTERVAL)
+
+# gunicornでもスレッドが起動するようモジュールロード時に実行
+_thread = threading.Thread(target=polling_loop, daemon=True)
+_thread.start()
 
 # ============================================================
 # Flask エンドポイント
@@ -210,18 +185,18 @@ def polling_loop():
 
 @app.route("/")
 def index():
-    """ステータス確認ページ（UptimeRobotがここにアクセスする）"""
     return jsonify({
         "status": "running",
+        "started": stats["started"],
         "last_fetch": stats["last_fetch"],
-        "total_battles": stats["total_collected"],
+        "total_battles": stats["total"],
         "fetch_count": stats["fetch_count"],
-        "last_new_count": stats["last_new_count"],
+        "last_new_count": stats["last_new"],
+        "errors": stats["errors"],
     })
 
 @app.route("/stats")
 def get_stats():
-    """チーム別勝率API"""
     return jsonify({
         "teams": get_team_stats(),
         "total_battles": len(collected_battles),
@@ -230,7 +205,6 @@ def get_stats():
 
 @app.route("/battles")
 def get_battles():
-    """全バトルログAPI"""
     return jsonify({
         "battles": sorted(collected_battles, key=lambda x: x["time"], reverse=True),
         "total": len(collected_battles),
@@ -238,22 +212,12 @@ def get_battles():
 
 @app.route("/ip")
 def get_ip():
-    """このサーバーのIPを確認"""
     try:
         res = requests.get("https://api.ipify.org?format=json", timeout=5)
         return jsonify(res.json())
     except:
         return jsonify({"error": "取得失敗"})
 
-# ============================================================
-# 起動
-# ============================================================
-
 if __name__ == "__main__":
-    # バックグラウンドでポーリング開始
-    thread = threading.Thread(target=polling_loop, daemon=True)
-    thread.start()
-
-    # Flaskサーバー起動
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
